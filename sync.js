@@ -1,0 +1,16 @@
+import {initializeApp} from 'https://www.gstatic.com/firebasejs/13.5.1/firebase-app.js';
+import {getAuth,GoogleAuthProvider,signInWithPopup,signOut,onAuthStateChanged} from 'https://www.gstatic.com/firebasejs/13.5.1/firebase-auth.js';
+import {getFirestore,collection,doc,getDocs,onSnapshot,writeBatch} from 'https://www.gstatic.com/firebasejs/13.5.1/firebase-firestore.js';
+const config={apiKey:'AIzaSyAKUyyFmbPg2RXfIZ5WXfWeOUDJBviQi1g',authDomain:'seed-library-cf07e.firebaseapp.com',projectId:'seed-library-cf07e',appId:'1:836999123378:web:b159102f2e9393b01b54ab'};
+const auth=getAuth(initializeApp(config)),db=getFirestore();
+
+const button=document.querySelector('#cloud-login'),status=document.querySelector('#cloud-status');
+let user=null,ready=false,stop=null,baseline=null,queue=Promise.resolve(),generation=0;
+const clone=x=>JSON.parse(JSON.stringify(x)), report=t=>status.textContent=t;
+const ref=()=>collection(db,'users',user.uid,'craftCloset');
+const kinds=['folders','items','ideas','shopping'];
+function records(s){return new Map([['meta',{kind:'meta',value:true}],...kinds.flatMap(k=>s[k].map(x=>[k+'-'+x.id,{kind:k,value:x}]))]);}
+async function upload(before,after){const target=ref(),a=records(after),b=before?records(before):new Map(),ops=[];for(const [id,v] of a){if(JSON.stringify(v)!==JSON.stringify(b.get(id))){if(new TextEncoder().encode(JSON.stringify(v)).length>900000)throw Error('Photo too large');ops.push(batch=>batch.set(doc(target,id),v));}}for(const id of b.keys())if(!a.has(id))ops.push(batch=>batch.delete(doc(target,id)));for(let i=0;i<ops.length;i+=400){const batch=writeBatch(db);ops.slice(i,i+400).forEach(fn=>fn(batch));await batch.commit();}}
+window.craftCloudSave=()=>{if(!ready)return;const next=clone(window.craftBridge.get()),prev=baseline,g=generation;baseline=next;report('Syncing…');queue=queue.then(()=>{if(g===generation)return upload(prev,next)}).then(()=>{if(g===generation)report('Synced')}).catch(e=>{ready=false;report('Sync failed — export a backup. '+(e.code||e.message));});};
+button.onclick=async()=>{try{if(user){await queue;await signOut(auth);}else await signInWithPopup(auth,new GoogleAuthProvider());}catch(e){report('Sign-in failed: '+(e.code||e.message));}};
+onAuthStateChanged(auth,async u=>{generation++;const g=generation;ready=false;stop?.();user=u;button.textContent=u?'Sign out':'Sign in with Google';window.craftBridge.apply(window.craftBridge.empty());if(!u){try{const guest=JSON.parse(localStorage.getItem('craft-closet-v2-guest'));if(guest)window.craftBridge.apply(guest);}catch{}report('Local only');return;}report('Connecting…');try{const target=ref(),snap=await getDocs(target);if(g!==generation)return;if(snap.empty)await upload(null,window.craftBridge.empty());if(g!==generation)return;stop=onSnapshot(target,{includeMetadataChanges:true},s=>{if(g!==generation||s.metadata.hasPendingWrites||s.metadata.fromCache)return;const data=s.docs.map(d=>d.data()),next=window.craftBridge.empty();for(const k of kinds)next[k]=data.filter(d=>d.kind===k).map(d=>d.value);baseline=clone(next);window.craftBridge.apply(next);ready=true;report('Synced');},e=>{ready=false;report('Cloud access failed: '+e.code);});}catch(e){report('Connection failed: '+(e.code||e.message));}});
